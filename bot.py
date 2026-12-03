@@ -26,6 +26,7 @@ intents.members = True
 
 bot = commands.Bot(command_prefix='!', intents=intents)
 
+# our guilds bot is in
 counting_channels = {}
 counting_games = {}
 counting_caught_up = {}
@@ -49,9 +50,16 @@ DATA_FILE_ECONOMY_BALANCES = "economy_balances.json"
 DATA_FILE_REPORTS = "reports.json"
 DATA_FILE_GAME_SETTINGS = "game_settings.json"
 DATA_FILE_ADMIN_BLACKLIST = "admin_blacklist.json"
+DATA_FILE_COUNTING_WARNINGS = "counting_warnings.json"
+DATA_FILE_GITHUB_UPDATES = "github_updates.json"
+GITHUB_REPO = "VinnyPixYT/HorseBotPY"
+GITHUB_API_URL = "https://api.github.com/repos/" + GITHUB_REPO
 DB_FILE = 'db/mainDB.sqlite'
+EST_TZ = timezone(timedelta(hours=-4))
 
 talked_recently = set()
+counting_warnings = {}
+warning_loop_started = False
 levels_paused = False
 cases = {}
 message_case_map = {}
@@ -62,7 +70,14 @@ suggestion_forward_map = {}
 suggestion_pending_reason = {}
 SUGGESTION_CHANNEL_ID = 1521535259471253595
 VNYPIX_USER_ID = 775397655576707103
+VERIFY_CHANNEL_ID = 1574528380584329346
+UNVERIFIED_ROLE_ID = 1574512926587617361
+VERIFIED_ROLE_ID = 1480359205188927541
+VERIFY_URL = os.getenv("VERIFY_URL", "https://verify.vinnypix.ca")
 admin_blacklist_data = {}
+github_updates_data = {}
+github_loop_started = False
+github_check_lock = asyncio.Lock()
 bot_start_time = None
 
 def validate_tree_name(name):
@@ -75,7 +90,6 @@ def validate_tree_name(name):
 def save_data():
     
     try:
-        import json
         with open(DATA_FILE_CHANNELS, 'w') as f:
             json.dump(counting_channels, f, indent=2)
         with open(DATA_FILE_GAMES, 'w') as f:
@@ -85,6 +99,7 @@ def save_data():
         save_reports()
         save_game_settings()
         save_admin_blacklist()
+        save_counting_warnings()
         print("Data saved successfully")
     except Exception as e:
         print("Error saving data: {}".format(e))
@@ -93,7 +108,6 @@ def save_tree_data():
     
     global tree_channels, tree_data
     try:
-        import json
         with open(DATA_FILE_TREE_CHANNELS, 'w') as f:
             json.dump(tree_channels, f, indent=2)
         with open(DATA_FILE_TREE_DATA, 'w') as f:
@@ -160,9 +174,21 @@ def setup_database():
 
 def check_blacklisted_roles(member, guild_id):
     
-    cursor = db.cursor()
-    cursor.execute(f"SELECT roleName FROM bListRoles WHERE guildID='{guild_id}'")
-    blacklisted_roles = [row[0] for row in cursor.fetchall()]
+    global db
+    if db is None:
+        try:
+            db = setup_database()
+        except Exception as e:
+            print("Database unavailable, skipping blacklist check: {}".format(e))
+            return False
+    
+    try:
+        cursor = db.cursor()
+        cursor.execute("SELECT roleName FROM bListRoles WHERE guildID = ?", (str(guild_id),))
+        blacklisted_roles = [row[0] for row in cursor.fetchall()]
+    except Exception as e:
+        print("Error checking blacklisted roles: {}".format(e))
+        return False
     
     return any(role.name in blacklisted_roles for role in member.roles)
 
@@ -192,7 +218,9 @@ def score_system_json(message):
     user_data = user_levels[key]
     user_data['username'] = message.author.name
     user_data['display_name'] = message.author.display_name
-    user_data['total_xp'] += 1
+    word_count = len(message.content.split())
+    xp_gain = 2 + min(2, word_count // 10)
+    user_data['total_xp'] += xp_gain
     
 
     if user_data['level'] == 0:
@@ -241,7 +269,7 @@ def check_rank_roles(message, level):
     
     cursor = db.cursor()
     cursor.execute(
-        f"SELECT * FROM levelRoles WHERE guildID='{guild_id}' AND level={level}"
+        "SELECT * FROM levelRoles WHERE guildID = ? AND level = ?", (str(guild_id), level)
     )
     role_data = cursor.fetchone()
     
@@ -333,6 +361,8 @@ def load_data():
         load_reports()
         load_game_settings()
         load_admin_blacklist()
+        load_counting_warnings()
+        load_github_updates()
             
         print("Final state - Channels: {}, Games: {}".format(counting_channels, counting_games))
     except Exception as e:
@@ -340,6 +370,61 @@ def load_data():
         counting_channels = {}
         counting_games = {}
         user_levels = {}
+
+def save_counting_warnings():
+    
+    global counting_warnings
+    try:
+        import json
+        with open(DATA_FILE_COUNTING_WARNINGS, 'w') as f:
+            json.dump(counting_warnings, f, indent=2)
+        print("Counting warnings data saved successfully")
+    except Exception as e:
+        print("Error saving counting warnings data: {}".format(e))
+
+def load_counting_warnings():
+    
+    global counting_warnings
+    try:
+        import json
+        if os.path.exists(DATA_FILE_COUNTING_WARNINGS):
+            with open(DATA_FILE_COUNTING_WARNINGS, 'r') as f:
+                counting_warnings = json.load(f)
+            print("Loaded counting warnings for {} members".format(len(counting_warnings)))
+        else:
+            print("Counting warnings file {} not found".format(DATA_FILE_COUNTING_WARNINGS))
+            counting_warnings = {}
+    except Exception as e:
+        print("Error loading counting warnings data: {}".format(e))
+        counting_warnings = {}
+
+def save_github_updates():
+    global github_updates_data
+    try:
+        with open(DATA_FILE_GITHUB_UPDATES, 'w') as f:
+            json.dump(github_updates_data, f, indent=2)
+    except Exception as e:
+        print("Error saving GitHub update settings: {}".format(e))
+
+def load_github_updates():
+    global github_updates_data
+    try:
+        if os.path.exists(DATA_FILE_GITHUB_UPDATES):
+            with open(DATA_FILE_GITHUB_UPDATES, 'r') as f:
+                github_updates_data = json.load(f)
+            for cfg in github_updates_data.values():
+                cfg.setdefault("channels", [])
+                cfg.setdefault("enabled", True)
+                cfg.setdefault("interval_minutes", 10)
+                cfg.setdefault("posted", [])
+                cfg["channels"] = [str(c) for c in cfg.get("channels", [])]
+            print("Loaded GitHub update settings for {} guilds".format(len(github_updates_data)))
+        else:
+            print("GitHub update settings file {} not found".format(DATA_FILE_GITHUB_UPDATES))
+            github_updates_data = {}
+    except Exception as e:
+        print("Error loading GitHub update settings: {}".format(e))
+        github_updates_data = {}
 
 def save_economy_data():
     global economy_settings, economy_balances
@@ -563,8 +648,23 @@ async def on_ready():
     print(f'Bot is in {len(bot.guilds)} servers')
     
     global db
-    db = setup_database()
+    try:
+        db = setup_database()
+        print("Database ready")
+    except Exception as e:
+        print("Failed to set up database: {}".format(e))
+        db = None
     load_data()
+    
+    global warning_loop_started
+    if not warning_loop_started:
+        warning_loop_started = True
+        asyncio.create_task(daily_warning_replenish_loop())
+
+    global github_loop_started
+    if not github_loop_started:
+        github_loop_started = True
+        asyncio.create_task(github_updates_loop())
     
     print("Re-registering persistent views...")
     for guild_id, tree in tree_data.items():
@@ -590,7 +690,7 @@ async def on_ready():
                 try:
                     with open("startup_msg.txt", "r") as f:
                         startup_extra = f.read().strip()
-                except:
+                except Exception:
                     pass
             msg = "Bot started"
             if startup_extra:
@@ -747,7 +847,7 @@ async def msg_sender(interaction: discord.Interaction, message_id: str):
             description="You don't have elevated permissions to run this.",
             color=discord.Color.red()
         )
-        await interaction.response.send_message(embed=error_embed, ephemeral=True)
+        await safe_respond(interaction, embed=error_embed, ephemeral=True)
         return
     
     try:
@@ -837,6 +937,30 @@ async def msg_sender(interaction: discord.Interaction, message_id: str):
     except Exception as e:
         await interaction.response.send_message(f"An error occurred: {str(e)}", ephemeral=True)
 
+async def safe_respond(interaction: discord.Interaction, *, content=None, embed=None, ephemeral=False):
+    try:
+        await interaction.response.send_message(content=content, embed=embed, ephemeral=ephemeral)
+        return True
+    except discord.errors.NotFound:
+        if not ephemeral and interaction.channel:
+            try:
+                await interaction.channel.send(content=content, embed=embed)
+                return True
+            except Exception:
+                pass
+        return False
+
+def is_bot_admin(interaction: discord.Interaction):
+    if interaction.user.id == VNYPIX_USER_ID:
+        return True
+    if interaction.guild is None:
+        return False
+    perms = getattr(interaction.user, "guild_permissions", None)
+    if perms and perms.administrator:
+        return True
+    admin_role_id = 1467889239512580261
+    return any(role.id == admin_role_id for role in getattr(interaction.user, "roles", []))
+
 @bot.tree.command(name="activity-counting", description="Manage counting activities")
 @discord.app_commands.describe(
     action="The action to perform",
@@ -866,7 +990,7 @@ async def activity_counting(interaction: discord.Interaction, action: str, numbe
             description="You don't have elevated permissions to run this.",
             color=discord.Color.red()
         )
-        await interaction.response.send_message(embed=error_embed, ephemeral=True)
+        await safe_respond(interaction, embed=error_embed, ephemeral=True)
         return
     
     if action == "register":
@@ -876,7 +1000,7 @@ async def activity_counting(interaction: discord.Interaction, action: str, numbe
                     description="This channel is already registered as a counting channel!",
                     color=discord.Color.orange()
                 )
-                await interaction.response.send_message(embed=error_embed, ephemeral=True)
+                await safe_respond(interaction, embed=error_embed, ephemeral=True)
                 return
             
             counting_channels[channel_id] = True
@@ -888,7 +1012,7 @@ async def activity_counting(interaction: discord.Interaction, action: str, numbe
                 color=discord.Color.green()
             )
             success_embed.set_footer(text=f"Requested by {interaction.user.name}")
-            await interaction.response.send_message(embed=success_embed)
+            await safe_respond(interaction, embed=success_embed)
             
     elif action == "unregister":
         if channel_id not in counting_channels:
@@ -897,7 +1021,7 @@ async def activity_counting(interaction: discord.Interaction, action: str, numbe
                 description="This channel is not registered as a counting channel!",
                 color=discord.Color.orange()
             )
-            await interaction.response.send_message(embed=error_embed, ephemeral=True)
+            await safe_respond(interaction, embed=error_embed, ephemeral=True)
             return
         
         if channel_id in counting_games and counting_games[channel_id]["active"]:
@@ -906,7 +1030,7 @@ async def activity_counting(interaction: discord.Interaction, action: str, numbe
                 description="You cannot unregister a channel while a counting game is running! Use `/activity-counting stop` first.",
                 color=discord.Color.red()
             )
-            await interaction.response.send_message(embed=error_embed, ephemeral=True)
+            await safe_respond(interaction, embed=error_embed, ephemeral=True)
             return
         
         del counting_channels[channel_id]
@@ -918,7 +1042,7 @@ async def activity_counting(interaction: discord.Interaction, action: str, numbe
             color=discord.Color.green()
         )
         success_embed.set_footer(text=f"Requested by {interaction.user.name}")
-        await interaction.response.send_message(embed=success_embed)
+        await safe_respond(interaction, embed=success_embed)
         
     elif action == "start":
         if channel_id not in counting_channels:
@@ -927,7 +1051,7 @@ async def activity_counting(interaction: discord.Interaction, action: str, numbe
                 description="This channel is not registered as a counting channel! Use `/activity-counting register` first.",
                 color=discord.Color.red()
             )
-            await interaction.response.send_message(embed=error_embed, ephemeral=True)
+            await safe_respond(interaction, embed=error_embed, ephemeral=True)
             return
         
         if channel_id in counting_games and counting_games[channel_id]["active"]:
@@ -936,10 +1060,11 @@ async def activity_counting(interaction: discord.Interaction, action: str, numbe
                 description="A counting game is already in progress in this channel!",
                 color=discord.Color.orange()
             )
-            await interaction.response.send_message(embed=error_embed, ephemeral=True)
+            await safe_respond(interaction, embed=error_embed, ephemeral=True)
             return
         
         counting_games[channel_id] = {"current_number": 0, "active": True, "last_user": None}
+        counting_caught_up.pop(channel_id, None)
         save_data()
         
         start_embed = discord.Embed(
@@ -948,7 +1073,7 @@ async def activity_counting(interaction: discord.Interaction, action: str, numbe
             color=discord.Color.green()
         )
         start_embed.set_footer(text=f"Started by {interaction.user.name}")
-        await interaction.response.send_message(embed=start_embed)
+        await safe_respond(interaction, embed=start_embed)
         
     elif action == "stop":
         if channel_id not in counting_games or not counting_games[channel_id]["active"]:
@@ -957,7 +1082,7 @@ async def activity_counting(interaction: discord.Interaction, action: str, numbe
                 description="There is no counting game running in this channel!",
                 color=discord.Color.orange()
             )
-            await interaction.response.send_message(embed=error_embed, ephemeral=True)
+            await safe_respond(interaction, embed=error_embed, ephemeral=True)
             return
         
         counting_games[channel_id]["active"] = False
@@ -969,11 +1094,11 @@ async def activity_counting(interaction: discord.Interaction, action: str, numbe
             color=discord.Color.red()
         )
         stop_embed.set_footer(text=f"Stopped by {interaction.user.name}")
-        await interaction.response.send_message(embed=stop_embed)
+        await safe_respond(interaction, embed=stop_embed)
         
     elif action == "set-count":
         if number is None:
-            await interaction.response.send_message("Please provide a number to set!", ephemeral=True)
+            await safe_respond(interaction, content="Please provide a number to set!", ephemeral=True)
             return
         
         if channel_id not in counting_games or not counting_games[channel_id]["active"]:
@@ -982,11 +1107,11 @@ async def activity_counting(interaction: discord.Interaction, action: str, numbe
                 description="There is no counting game running in this channel!",
                 color=discord.Color.orange()
             )
-            await interaction.response.send_message(embed=error_embed, ephemeral=True)
+            await safe_respond(interaction, embed=error_embed, ephemeral=True)
             return
         
         if number < 0:
-            await interaction.response.send_message("Number must be 0 or greater!", ephemeral=True)
+            await safe_respond(interaction, content="Number must be 0 or greater!", ephemeral=True)
             return
         
         counting_games[channel_id]["current_number"] = number
@@ -998,13 +1123,15 @@ async def activity_counting(interaction: discord.Interaction, action: str, numbe
             description=f"Current count has been updated now to {number}. Continue the game as normal.",
             color=discord.Color.blue()
         )
-        await interaction.response.send_message(embed=set_embed)
+        await safe_respond(interaction, embed=set_embed)
 
 @bot.tree.command(name="activity-levels", description="Manage level activities")
 @discord.app_commands.describe(
     action="The action to perform",
     level="The level for role management (only for rlevel-add action)",
-    role_name="The role name for role management (only for blacklist and rlevel actions)"
+    role_name="The role name for role management (only for blacklist and rlevel actions)",
+    user="The target user (for rank and set actions)",
+    xp="XP amount (only for set action)"
 )
 @discord.app_commands.choices(
     action=[
@@ -1016,10 +1143,11 @@ async def activity_counting(interaction: discord.Interaction, action: str, numbe
         discord.app_commands.Choice(name="rlevel-remove", value="rlevel-remove"),
         discord.app_commands.Choice(name="reset-levels", value="reset-levels"),
         discord.app_commands.Choice(name="pause-global", value="pause-global"),
-        discord.app_commands.Choice(name="resume-global", value="resume-global")
+        discord.app_commands.Choice(name="resume-global", value="resume-global"),
+        discord.app_commands.Choice(name="set", value="set")
     ]
 )
-async def activity_levels(interaction: discord.Interaction, action: str, level: int = None, role_name: str = None):
+async def activity_levels(interaction: discord.Interaction, action: str, level: int = None, role_name: str = None, user: discord.Member = None, xp: int = None):
     
     global levels_paused
     guild_id = interaction.guild.id
@@ -1159,7 +1287,7 @@ title="CANCELLED",
             
             cursor = db.cursor()
             cursor.execute(
-                f"DELETE FROM bListRoles WHERE guildID = {guild_id} AND roleID = {role.id}"
+                "DELETE FROM bListRoles WHERE guildID = ? AND roleID = ?", (str(guild_id), str(role.id))
             )
             db.commit()
             await interaction.response.send_message(f"{role_name} has been removed from the blacklist.")
@@ -1177,7 +1305,7 @@ title="CANCELLED",
             
             cursor = db.cursor()
             cursor.execute(
-                f"SELECT * FROM levelRoles WHERE guildID = {guild_id} AND roleID = {role.id}"
+                "SELECT * FROM levelRoles WHERE guildID = ? AND roleID = ?", (str(guild_id), str(role.id))
             )
             existing = cursor.fetchone()
             
@@ -1189,7 +1317,7 @@ title="CANCELLED",
                 await interaction.response.send_message(f"{role_name} has been set for level {level}.")
             else:
                 cursor.execute(
-                    f"UPDATE levelRoles SET level = {level} WHERE guildID='{guild_id}' AND roleID='{role.id}'"
+                    "UPDATE levelRoles SET level = ? WHERE guildID = ? AND roleID = ?", (level, str(guild_id), str(role.id))
                 )
                 await interaction.response.send_message(f"{role_name} has been updated for level {level}.")
             
@@ -1208,14 +1336,14 @@ title="CANCELLED",
             
             cursor = db.cursor()
             cursor.execute(
-                f"DELETE FROM levelRoles WHERE guildID = {guild_id} AND roleID = {role.id}"
+                "DELETE FROM levelRoles WHERE guildID = ? AND roleID = ?", (str(guild_id), str(role.id))
             )
             db.commit()
             await interaction.response.send_message(f"{role_name} has been removed from rlevel.")
     
 
     elif action == "rank":
-        member = interaction.user
+        member = user or interaction.user
         key = (guild_id, member.id)
         
         if key not in user_levels:
@@ -1277,6 +1405,46 @@ title="CANCELLED",
             inline=True
         )
         
+        await interaction.response.send_message(embed=embed)
+
+    elif action == "set":
+        required_roles = [1467889239512580261]
+        user_roles = [role.id for role in interaction.user.roles]
+        has_permission = any(role_id in user_roles for role_id in required_roles)
+        if not has_permission and interaction.user.id != 775397655576707103:
+            await interaction.response.send_message("You don't have permission to use this command.", ephemeral=True)
+            return
+        if not user or xp is None:
+            await interaction.response.send_message("Please specify a user and XP amount!", ephemeral=True)
+            return
+        key = (guild_id, user.id)
+        if key not in user_levels:
+            user_levels[key] = {"username": user.name, "total_xp": 0, "level": 0, "rank": 0}
+        user_levels[key]["username"] = user.name
+        user_levels[key]["total_xp"] = xp
+        # recalculate level (original system accumulates XP, doesn't subtract)
+        new_level = 0
+        while True:
+            needed = 50 if new_level == 0 else int(50 * (1.45 ** new_level))
+            if xp >= needed:
+                new_level += 1
+            else:
+                break
+        user_levels[key]["level"] = new_level
+        # recalculate rank
+        guild_users = []
+        for (gid, uid), data in user_levels.items():
+            if gid == guild_id:
+                guild_users.append((uid, data))
+        guild_users.sort(key=lambda x: x[1]['total_xp'], reverse=True)
+        for rank_pos, (uid, data) in enumerate(guild_users, 1):
+            data['rank'] = rank_pos
+        save_levels_data()
+        embed = discord.Embed(
+            title="XP Set",
+            description="{}'s XP has been set to {} (Level {}).".format(user.mention, xp, new_level),
+            color=discord.Color.green()
+        )
         await interaction.response.send_message(embed=embed)
 
 class ReportModal(ui.Modal, title="Submit a Report"):
@@ -1549,7 +1717,7 @@ async def activity_tree(interaction: discord.Interaction, action: str, name: str
                 description="You need administrator permissions to register a tree channel.",
                 color=discord.Color.red()
             )
-            await interaction.response.send_message(embed=error_embed, ephemeral=True)
+            await safe_respond(interaction, embed=error_embed, ephemeral=True)
             return
         
         if channel_id in tree_channels:
@@ -1558,7 +1726,7 @@ async def activity_tree(interaction: discord.Interaction, action: str, name: str
                 description="This channel is already registered as a tree channel!",
                 color=discord.Color.orange()
             )
-            await interaction.response.send_message(embed=error_embed, ephemeral=True)
+            await safe_respond(interaction, embed=error_embed, ephemeral=True)
             return
         
         tree_channels[channel_id] = True
@@ -1570,7 +1738,7 @@ async def activity_tree(interaction: discord.Interaction, action: str, name: str
             color=discord.Color.green()
         )
         success_embed.set_footer(text=f"Requested by {interaction.user.name}")
-        await interaction.response.send_message(embed=success_embed)
+        await safe_respond(interaction, embed=success_embed)
     
     elif action == "unregister":
         if not interaction.user.guild_permissions.administrator:
@@ -1579,7 +1747,7 @@ async def activity_tree(interaction: discord.Interaction, action: str, name: str
                 description="You need administrator permissions to unregister a tree channel.",
                 color=discord.Color.red()
             )
-            await interaction.response.send_message(embed=error_embed, ephemeral=True)
+            await safe_respond(interaction, embed=error_embed, ephemeral=True)
             return
         
         if channel_id not in tree_channels:
@@ -1588,7 +1756,7 @@ async def activity_tree(interaction: discord.Interaction, action: str, name: str
                 description="This channel is not registered as a tree channel!",
                 color=discord.Color.orange()
             )
-            await interaction.response.send_message(embed=error_embed, ephemeral=True)
+            await safe_respond(interaction, embed=error_embed, ephemeral=True)
             return
         
         del tree_channels[channel_id]
@@ -1600,7 +1768,7 @@ async def activity_tree(interaction: discord.Interaction, action: str, name: str
             color=discord.Color.green()
         )
         success_embed.set_footer(text=f"Requested by {interaction.user.name}")
-        await interaction.response.send_message(embed=success_embed)
+        await safe_respond(interaction, embed=success_embed)
     
     elif action == "plant":
         if not interaction.user.guild_permissions.administrator:
@@ -1613,7 +1781,7 @@ async def activity_tree(interaction: discord.Interaction, action: str, name: str
                 description="This channel is not registered as a tree channel! Use `/activity-tree register` first.",
                 color=discord.Color.red()
             )
-            await interaction.response.send_message(embed=error_embed, ephemeral=True)
+            await safe_respond(interaction, embed=error_embed, ephemeral=True)
             return
         
         if not name:
@@ -1655,7 +1823,7 @@ async def activity_tree(interaction: discord.Interaction, action: str, name: str
                 description="This channel is not registered as a tree channel! Use `/activity-tree register` first.",
                 color=discord.Color.red()
             )
-            await interaction.response.send_message(embed=error_embed, ephemeral=True)
+            await safe_respond(interaction, embed=error_embed, ephemeral=True)
             return
         
         tree = get_guild_tree(guild_id)
@@ -1682,7 +1850,7 @@ async def activity_tree(interaction: discord.Interaction, action: str, name: str
                 description="This channel is not registered as a tree channel! Use `/activity-tree register` first.",
                 color=discord.Color.red()
             )
-            await interaction.response.send_message(embed=error_embed, ephemeral=True)
+            await safe_respond(interaction, embed=error_embed, ephemeral=True)
             return
         
         tree = get_guild_tree(guild_id)
@@ -1756,7 +1924,7 @@ async def activity_tree(interaction: discord.Interaction, action: str, name: str
                 description="This channel is not registered as a tree channel! Use `/activity-tree register` first.",
                 color=discord.Color.red()
             )
-            await interaction.response.send_message(embed=error_embed, ephemeral=True)
+            await safe_respond(interaction, embed=error_embed, ephemeral=True)
             return
         
         tree = get_guild_tree(guild_id)
@@ -1801,7 +1969,7 @@ async def activity_tree(interaction: discord.Interaction, action: str, name: str
                 description="This channel is not registered as a tree channel! Use `/activity-tree register` first.",
                 color=discord.Color.red()
             )
-            await interaction.response.send_message(embed=error_embed, ephemeral=True)
+            await safe_respond(interaction, embed=error_embed, ephemeral=True)
             return
         
         tree = get_guild_tree(guild_id)
@@ -1859,6 +2027,13 @@ async def log_economy_transaction(guild_id, transaction_type, user_id, amount, d
     await channel.send(embed=embed)
 
 async def _handle_economy_action(interaction, guild_id, user_id, settings, action, amount_int, target, role_id, balance_type, channel_id, page, sort_by):
+    admin_actions = ["set-currency", "set-start-balance", "money-audit-log", "maximum-balance", "add-money", "add-money-role", "remove-money", "remove-money-role", "economy-stats", "clean-leaderboard", "reset-money", "reset-economy", "role-income", "set-cooldown", "set-fine-amount", "set-payout", "set-fail-rate", "set-fine-type", "chat-money-amount", "chat-money-channels"]
+    if action in admin_actions:
+        required_roles = [1467889239512580261]
+        user_roles = [role.id for role in interaction.user.roles]
+        if not any(rid in user_roles for rid in required_roles) and interaction.user.id != 775397655576707103:
+            await interaction.response.send_message("You don't have permission to use this command.", ephemeral=True)
+            return
     if action == "set-currency":
         if not symbol:
             await interaction.response.send_message("Please provide a currency symbol!", ephemeral=True)
@@ -1920,7 +2095,7 @@ async def _handle_economy_action(interaction, guild_id, user_id, settings, actio
                     color=discord.Color.green()
                 )
                 await interaction.response.send_message(embed=embed)
-            except:
+            except Exception:
                 await interaction.response.send_message("Invalid channel ID!", ephemeral=True)
     
     elif action == "maximum-balance":
@@ -2713,7 +2888,7 @@ async def activity_economy_admin(interaction: discord.Interaction, action: str, 
             description="You don't have permission to use this command.",
             color=discord.Color.red()
         )
-        await interaction.response.send_message(embed=error_embed, ephemeral=True)
+        await safe_respond(interaction, embed=error_embed, ephemeral=True)
         return
     
     await _handle_economy_action(interaction, guild_id, user_id, settings, action, amount_int, target, role_id, balance_type, channel_id, page, sort_by)
@@ -2774,7 +2949,7 @@ async def activity_games(interaction: discord.Interaction, action: str, game: st
         has_permission = any(role_id in user_roles for role_id in required_roles)
         if not has_permission:
             error_embed = discord.Embed(title="Permission Denied", description="You don't have permission to use this command.", color=discord.Color.red())
-            await interaction.response.send_message(embed=error_embed, ephemeral=True)
+            await safe_respond(interaction, embed=error_embed, ephemeral=True)
             return
     
     if action == "set-bet-limit":
@@ -3573,6 +3748,7 @@ async def on_message(message):
             )
             await message.reply(embed=no_number_embed)
             counting_games[channel_id] = {"current_number": 0, "active": True, "last_user": None}
+            counting_caught_up.pop(channel_id, None)
             save_data()
             return
         
@@ -3586,6 +3762,7 @@ async def on_message(message):
             )
             await message.reply(embed=no_number_embed)
             counting_games[channel_id] = {"current_number": 0, "active": True, "last_user": None}
+            counting_caught_up.pop(channel_id, None)
             save_data()
             return
         
@@ -3606,6 +3783,7 @@ async def on_message(message):
                 )
                 await message.reply(embed=same_person_embed)
                 counting_games[channel_id] = {"current_number": 0, "active": True, "last_user": None}
+                counting_caught_up.pop(channel_id, None)
                 save_data()
                 return
             
@@ -3625,6 +3803,7 @@ async def on_message(message):
                 )
                 await message.reply(embed=same_person_embed)
                 counting_games[channel_id] = {"current_number": 0, "active": True, "last_user": None}
+                counting_caught_up.pop(channel_id, None)
                 save_data()
                 return
             
@@ -3636,18 +3815,240 @@ async def on_message(message):
         else:
             await message.add_reaction("❌")
 
-            game_over_embed = discord.Embed(
-                title="Game over!",
-                description="You messed up the count! Restarting....",
-                color=discord.Color.red()
-            )
-            
-            await message.reply(embed=game_over_embed)
-            counting_games[channel_id] = {"current_number": 0, "active": True, "last_user": None}
-            save_data()
+            warn_key = "{}_{}".format(message.guild.id, message.author.id)
+
+            if warn_key not in counting_warnings:
+                counting_warnings[warn_key] = True
+                save_counting_warnings()
+
+                warning_embed = discord.Embed(
+                    title="Wrong Number!",
+                    description="The correct number was **{}**. The count continues from **{}**.\n\n<@{}> You've used your **1 daily warning** for today. If you mistype again today, the count will restart!".format(expected_number, current_number, message.author.id),
+                    color=discord.Color.orange()
+                )
+
+                await message.reply(embed=warning_embed)
+            else:
+                game_over_embed = discord.Embed(
+                    title="Game over!",
+                    description="You messed up the count! Restarting....",
+                    color=discord.Color.red()
+                )
+
+                await message.reply(embed=game_over_embed)
+                counting_games[channel_id] = {"current_number": 0, "active": True, "last_user": None}
+                counting_caught_up.pop(channel_id, None)
+                save_data()
             
     except Exception as e:
         print(f"Error in counting game: {e}")
+
+def parse_iso_datetime(value):
+    if not value:
+        return None
+    try:
+        parsed = datetime.fromisoformat(str(value).replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    if parsed.tzinfo is None:
+        parsed = parsed.replace(tzinfo=timezone.utc)
+    return parsed.astimezone(timezone.utc)
+
+def format_iso_datetime(value):
+    return value.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+def commit_timestamp(commit):
+    info = commit.get("commit", {}) or {}
+    for key in ("committer", "author"):
+        parsed = parse_iso_datetime((info.get(key) or {}).get("date"))
+        if parsed is not None:
+            return parsed
+    return None
+
+def fetch_github_commits(since_iso):
+    headers = {
+        "Accept": "application/vnd.github+json",
+        "User-Agent": "HorseBotPY"
+    }
+    token = os.getenv("GITHUB_TOKEN")
+    if token:
+        headers["Authorization"] = "Bearer " + token
+    params = {"per_page": 50}
+    if since_iso:
+        params["since"] = since_iso
+    response = requests.get(GITHUB_API_URL + "/commits", headers=headers, params=params, timeout=20)
+    if response.status_code == 409:
+        return []
+    if response.status_code != 200:
+        raise RuntimeError("HTTP {} - {}".format(response.status_code, response.text[:180]))
+    data = response.json()
+    if not isinstance(data, list):
+        return []
+    data.reverse()
+    return data
+
+def build_commit_embed(commit):
+    info = commit.get("commit", {}) or {}
+    message = info.get("message") or ""
+    lines = message.splitlines()
+    title = (lines[0].strip() if lines else "") or "New commit"
+    body = "\n".join(lines[1:]).strip()
+    author_info = info.get("author") or {}
+    author_name = author_info.get("name") or (commit.get("author") or {}).get("login") or "Unknown"
+    login = (commit.get("author") or {}).get("login")
+    embed = discord.Embed(
+        title=title[:240],
+        url=commit.get("html_url"),
+        description=body[:1800] if body else None,
+        color=discord.Color(0x8B5A2B)
+    )
+    if login:
+        embed.set_author(name=author_name[:100], url="https://github.com/" + login)
+    else:
+        embed.set_author(name=author_name[:100])
+    timestamp = commit_timestamp(commit)
+    if timestamp is not None:
+        embed.timestamp = timestamp
+    embed.set_footer(text="{} • {}".format((commit.get("sha") or "")[:7], GITHUB_REPO))
+    return embed
+
+async def check_github_updates(guild_ids=None):
+    if github_check_lock.locked():
+        return {"posted": 0, "error": "A GitHub update check is already running.", "warnings": []}
+    async with github_check_lock:
+        now_dt = datetime.now(timezone.utc)
+        now_iso = format_iso_datetime(now_dt)
+        target_ids = [str(g) for g in guild_ids] if guild_ids is not None else list(github_updates_data.keys())
+        targets = []
+        baseline = False
+        for guild_id in target_ids:
+            cfg = github_updates_data.get(guild_id)
+            if not cfg or not cfg.get("enabled", True) or not cfg.get("channels"):
+                continue
+            if not cfg.get("last_check"):
+                cfg["last_check"] = now_iso
+                baseline = True
+            targets.append((guild_id, cfg))
+        if baseline:
+            save_github_updates()
+        if not targets:
+            return {"posted": 0, "error": None, "warnings": []}
+
+        last_values = [parse_iso_datetime(cfg.get("last_check")) for _, cfg in targets]
+        last_values = [value for value in last_values if value is not None]
+        if not last_values:
+            return {"posted": 0, "error": None, "warnings": []}
+        since_iso = format_iso_datetime(min(last_values))
+
+        try:
+            commits = await asyncio.to_thread(fetch_github_commits, since_iso)
+        except Exception as e:
+            for _, cfg in targets:
+                cfg["last_poll"] = now_iso
+            save_github_updates()
+            return {"posted": 0, "error": "GitHub request failed: {}".format(e), "warnings": []}
+
+        total_posted = 0
+        warnings = []
+        for guild_id, cfg in targets:
+            last_dt = parse_iso_datetime(cfg.get("last_check"))
+            already_posted = set(cfg.get("posted", []))
+            candidates = []
+            for commit in commits:
+                sha = commit.get("sha")
+                if not sha or sha in already_posted:
+                    continue
+                commit_dt = commit_timestamp(commit)
+                if last_dt is not None and commit_dt is not None and commit_dt < last_dt:
+                    continue
+                candidates.append(commit)
+
+            newest_success = None
+            for commit in candidates:
+                embed = build_commit_embed(commit)
+                sent = False
+                for channel_id in list(cfg.get("channels", [])):
+                    channel = bot.get_channel(int(channel_id))
+                    if channel is None:
+                        warnings.append("Channel {} is missing".format(channel_id))
+                        continue
+                    try:
+                        await channel.send(embed=embed)
+                        sent = True
+                    except Exception as e:
+                        warnings.append("Channel {}: {}".format(channel_id, e))
+                if sent:
+                    total_posted += 1
+                    cfg.setdefault("posted", []).append(commit.get("sha"))
+                    cfg["posted"] = cfg["posted"][-200:]
+                    newest_success = commit_timestamp(commit)
+                    await asyncio.sleep(0.3)
+                else:
+                    break
+
+            if newest_success is not None:
+                cfg["last_check"] = format_iso_datetime(newest_success)
+            elif commits:
+                newest_all = commit_timestamp(commits[-1])
+                if newest_all is not None and (last_dt is None or newest_all > last_dt):
+                    cfg["last_check"] = format_iso_datetime(newest_all)
+            cfg["last_poll"] = now_iso
+            save_github_updates()
+
+        if warnings:
+            print("GitHub updates: {}".format("; ".join(warnings[:5])))
+        return {"posted": total_posted, "error": None, "warnings": warnings[:3]}
+
+async def run_due_github_checks():
+    now_dt = datetime.now(timezone.utc)
+    due = []
+    for guild_id, cfg in list(github_updates_data.items()):
+        if not cfg.get("enabled", True) or not cfg.get("channels"):
+            continue
+        last_poll = parse_iso_datetime(cfg.get("last_poll"))
+        try:
+            interval = max(5, int(cfg.get("interval_minutes", 10)))
+        except (TypeError, ValueError):
+            interval = 10
+        if last_poll is not None and (now_dt - last_poll).total_seconds() < interval * 60:
+            continue
+        due.append(guild_id)
+    if due:
+        await check_github_updates(guild_ids=due)
+
+async def github_updates_loop():
+    await bot.wait_until_ready()
+    while True:
+        try:
+            await run_due_github_checks()
+        except Exception as e:
+            print("Error in GitHub updates loop: {}".format(e))
+        await asyncio.sleep(60)
+
+async def daily_warning_replenish_loop():
+
+    while True:
+        now = datetime.now(EST_TZ)
+        next_midnight = (now + timedelta(days=1)).replace(hour=0, minute=0, second=0, microsecond=0)
+        seconds = (next_midnight - now).total_seconds()
+        await asyncio.sleep(seconds)
+
+        if not counting_warnings:
+            continue
+
+        for channel_id in counting_channels:
+            channel = bot.get_channel(channel_id)
+            if channel is None:
+                continue
+            for warn_key in list(counting_warnings.keys()):
+                user_id = warn_key.split("_")[-1]
+                try:
+                    await channel.send("<@{}> Your 1 daily warning has been replenished.".format(user_id))
+                except Exception as e:
+                    print("Error sending warning replenishment: {}".format(e))
+
+        counting_warnings.clear()
+        save_counting_warnings()
 
 @bot.event
 async def on_application_command_error(interaction: discord.Interaction, error):
@@ -3701,7 +4102,7 @@ async def cmd_admin_blacklist(interaction: discord.Interaction, action: str, phr
     has_permission = any(role_id in user_roles for role_id in required_roles)
     if not has_permission:
         error_embed = discord.Embed(title="Access Denied", description="You don't have permission to use this command.", color=discord.Color.red())
-        await interaction.response.send_message(embed=error_embed, ephemeral=True)
+        await safe_respond(interaction, embed=error_embed, ephemeral=True)
         return
 
     guild_id = str(interaction.guild.id)
@@ -3772,6 +4173,151 @@ async def cmd_admin_blacklist(interaction: discord.Interaction, action: str, phr
         else:
             await interaction.response.send_message("`{}` is not blacklisted.".format(phrase), ephemeral=True)
 
+@bot.tree.command(name="horse-updates", description="Manage automatic GitHub commit announcements (admin only)")
+@discord.app_commands.describe(
+    action="The action to perform",
+    channel="Channel to add or remove",
+    minutes="How often to check GitHub, in minutes (5-1440)"
+)
+@discord.app_commands.choices(action=[
+    discord.app_commands.Choice(name="set-channel", value="set-channel"),
+    discord.app_commands.Choice(name="remove-channel", value="remove-channel"),
+    discord.app_commands.Choice(name="list", value="list"),
+    discord.app_commands.Choice(name="check-now", value="check-now"),
+    discord.app_commands.Choice(name="set-interval", value="set-interval"),
+    discord.app_commands.Choice(name="enable", value="enable"),
+    discord.app_commands.Choice(name="disable", value="disable"),
+])
+async def horse_updates(interaction: discord.Interaction, action: str, channel: discord.TextChannel = None, minutes: int = None):
+    if not is_bot_admin(interaction):
+        error_embed = discord.Embed(
+            title="Access Denied",
+            description="You need administrator permissions to use this command.",
+            color=discord.Color.red()
+        )
+        await safe_respond(interaction, embed=error_embed, ephemeral=True)
+        return
+    if interaction.guild is None:
+        await safe_respond(interaction, content="Use this command in the server.", ephemeral=True)
+        return
+
+    guild_id = str(interaction.guild_id)
+    cfg = github_updates_data.get(guild_id)
+
+    if action == "set-channel":
+        if channel is None:
+            await safe_respond(interaction, content="Choose a channel to post commits in.", ephemeral=True)
+            return
+        if cfg is None:
+            cfg = {
+                "channels": [],
+                "enabled": True,
+                "interval_minutes": 10,
+                "last_check": format_iso_datetime(datetime.now(timezone.utc)),
+                "last_poll": None,
+                "posted": []
+            }
+            github_updates_data[guild_id] = cfg
+        if str(channel.id) not in cfg.get("channels", []):
+            cfg.setdefault("channels", []).append(str(channel.id))
+        cfg["enabled"] = True
+        cfg["last_poll"] = None
+        save_github_updates()
+        await safe_respond(
+            interaction,
+            content="GitHub commit announcements will be posted in {}. Checking every {} minutes.".format(
+                channel.mention, cfg.get("interval_minutes", 10)
+            ),
+            ephemeral=True
+        )
+        return
+
+    if action == "remove-channel":
+        if channel is None:
+            await safe_respond(interaction, content="Choose the channel to remove.", ephemeral=True)
+            return
+        if not cfg or str(channel.id) not in cfg.get("channels", []):
+            await safe_respond(interaction, content="That channel is not set for GitHub updates.", ephemeral=True)
+            return
+        cfg["channels"] = [c for c in cfg.get("channels", []) if c != str(channel.id)]
+        if not cfg["channels"]:
+            cfg["enabled"] = False
+        save_github_updates()
+        await safe_respond(interaction, content="Removed {} from GitHub update announcements.".format(channel.mention), ephemeral=True)
+        return
+
+    if action == "list":
+        if not cfg:
+            await safe_respond(interaction, content="GitHub updates are not configured. Use `set-channel` first.", ephemeral=True)
+            return
+        channel_mentions = ", ".join("<#{}>".format(c) for c in cfg.get("channels", [])) or "None"
+        embed = discord.Embed(title="Horse GitHub updates", color=discord.Color(0x8B5A2B))
+        embed.add_field(name="Channels", value=channel_mentions, inline=False)
+        embed.add_field(name="Status", value="Enabled" if cfg.get("enabled", True) else "Disabled", inline=True)
+        embed.add_field(name="Interval", value="{} minutes".format(cfg.get("interval_minutes", 10)), inline=True)
+        embed.add_field(name="Last check", value=cfg.get("last_check") or "Not yet", inline=False)
+        embed.add_field(name="Last poll", value=cfg.get("last_poll") or "Not yet", inline=True)
+        embed.add_field(name="Remembered commits", value=str(len(cfg.get("posted", []))), inline=True)
+        embed.set_footer(text=GITHUB_REPO)
+        await safe_respond(interaction, embed=embed, ephemeral=True)
+        return
+
+    if action == "check-now":
+        if not cfg or not cfg.get("channels"):
+            await safe_respond(interaction, content="Set a channel first with `set-channel`.", ephemeral=True)
+            return
+        await interaction.response.defer(ephemeral=True)
+        result = await check_github_updates(guild_ids=[guild_id])
+        if result.get("error"):
+            message = "Check failed: {}".format(result["error"])
+        elif result.get("posted"):
+            message = "Posted {} new commit(s).".format(result["posted"])
+        else:
+            message = "No new commits."
+        await interaction.followup.send(message, ephemeral=True)
+        return
+
+    if action == "set-interval":
+        if minutes is None:
+            await safe_respond(interaction, content="Provide the interval in minutes.", ephemeral=True)
+            return
+        minutes = max(5, min(1440, minutes))
+        if cfg is None:
+            cfg = {
+                "channels": [],
+                "enabled": False,
+                "interval_minutes": minutes,
+                "last_check": format_iso_datetime(datetime.now(timezone.utc)),
+                "last_poll": None,
+                "posted": []
+            }
+            github_updates_data[guild_id] = cfg
+        cfg["interval_minutes"] = minutes
+        save_github_updates()
+        await safe_respond(interaction, content="GitHub checks will run every {} minutes.".format(minutes), ephemeral=True)
+        return
+
+    if action == "enable":
+        if not cfg or not cfg.get("channels"):
+            await safe_respond(interaction, content="Set a channel first with `set-channel`.", ephemeral=True)
+            return
+        cfg["enabled"] = True
+        cfg["last_poll"] = None
+        save_github_updates()
+        await safe_respond(interaction, content="GitHub update announcements enabled.", ephemeral=True)
+        return
+
+    if action == "disable":
+        if not cfg:
+            await safe_respond(interaction, content="GitHub updates are not configured.", ephemeral=True)
+            return
+        cfg["enabled"] = False
+        save_github_updates()
+        await safe_respond(interaction, content="GitHub update announcements disabled.", ephemeral=True)
+        return
+
+    await safe_respond(interaction, content="Unknown action.", ephemeral=True)
+
 @bot.tree.command(name="dev-info", description="Display development information (admin only)")
 async def dev_info(interaction: discord.Interaction):
     
@@ -3783,7 +4329,7 @@ async def dev_info(interaction: discord.Interaction):
                 description="This command can only be used by the bot owner in DMs.",
                 color=discord.Color.red()
             )
-            await interaction.response.send_message(embed=error_embed, ephemeral=True)
+            await safe_respond(interaction, embed=error_embed, ephemeral=True)
             return
     else:
         required_roles = [1467889239512580261]
@@ -3796,7 +4342,7 @@ async def dev_info(interaction: discord.Interaction):
                 description="You don't have permission to use this command.",
                 color=discord.Color.red()
             )
-            await interaction.response.send_message(embed=error_embed, ephemeral=True)
+            await safe_respond(interaction, embed=error_embed, ephemeral=True)
             return
     
     import os
@@ -3863,7 +4409,12 @@ async def dev_info(interaction: discord.Interaction):
 
 @bot.tree.command(name="server-info", description="Display server information")
 async def server_info(interaction: discord.Interaction):
-    await interaction.response.defer()
+    embed = discord.Embed(title="Server Information", color=discord.Color.blue())
+    
+    try:
+        await interaction.response.defer()
+    except discord.NotFound:
+        pass
     
     # host OS
     host_os = platform.platform()
@@ -3928,7 +4479,6 @@ async def server_info(interaction: discord.Interaction):
     except:
         pass
     
-    embed = discord.Embed(title="Server Information", color=discord.Color.blue())
     embed.add_field(name="Host OS", value=host_os, inline=False)
     embed.add_field(name="Server Hostname", value=hostname, inline=True)
     embed.add_field(name="Session User", value=session_user, inline=True)
@@ -4078,8 +4628,9 @@ def log_error_to_file(tb_str):
             f.write("\n=== {} ===\n".format(datetime.now().strftime("%Y-%m-%d %H:%M:%S")))
             f.write(tb_str)
             f.write("\n")
-    except:
-        pass
+    except Exception:
+        import sys
+        print("Failed to write to bot_errors.log", file=sys.stderr)
 
 def global_exception_handler(exc_type, exc_value, exc_traceback):
     import traceback
@@ -4133,9 +4684,28 @@ async def async_exception_handler(loop, context):
 
 @bot.event
 async def on_member_join(member):
+    try:
+        verified_role = member.guild.get_role(VERIFIED_ROLE_ID)
+        unverified_role = member.guild.get_role(UNVERIFIED_ROLE_ID)
+        if verified_role and verified_role in member.roles:
+            await member.remove_roles(verified_role, reason="Member rejoined, verification required")
+        if unverified_role and unverified_role not in member.roles:
+            await member.add_roles(unverified_role, reason="New member, verification required")
+    except Exception as e:
+        print("on_member_join: failed to set verification role for {}: {}".format(member.id, e))
+
     channel = bot.get_channel(1334002618086985792)
     if channel:
         await channel.send("Welcome {} Please read the <#1334725507215786025> and have fun!".format(member.mention))
+
+    verify_channel = bot.get_channel(VERIFY_CHANNEL_ID)
+    if verify_channel:
+        try:
+            await verify_channel.send(
+                "{} verify here to get access to the server: {}".format(member.mention, VERIFY_URL)
+            )
+        except Exception as e:
+            print("on_member_join: failed to send verify message for {}: {}".format(member.id, e))
 
 @bot.event
 async def on_raw_reaction_add(payload):

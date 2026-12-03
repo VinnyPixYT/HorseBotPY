@@ -17,6 +17,7 @@ A Discord bot with economy, counting games, levels, and tree planting features.
 - `/activity-levels` - Manage levels and XP
 - `/activity-tree` - Manage tree activities
 - `/activity-economy` - Manage economy
+- `/horse-updates` - Manage automatic GitHub commit announcements (admin only)
 
 ## Setup
 
@@ -34,6 +35,24 @@ A Discord bot with economy, counting games, levels, and tree planting features.
    ```
    python bot.py
    ```
+
+## GitHub update announcements
+
+`/horse-updates` (administrators only) posts new commits from
+https://github.com/VinnyPixYT/HorseBotPY into one or more channels.
+
+- `/horse-updates set-channel #channel` - add a channel
+- `/horse-updates remove-channel #channel` - remove a channel
+- `/horse-updates list` - show current settings
+- `/horse-updates check-now` - check immediately
+- `/horse-updates set-interval minutes:10` - polling interval (5-1440 minutes)
+- `/horse-updates enable` / `disable`
+
+Posted commit IDs and the last seen commit are stored in `github_updates.json`, so
+restarting the bot does not post the same commit twice. On first setup the newest commit
+is used as the starting point, so old commits are not dumped into the channel.
+
+Set `GITHUB_TOKEN` in `.env` to raise the GitHub API rate limit (optional).
 
 ## IMPORTANT NOTICE
 
