@@ -1,6 +1,6 @@
 # horse bot
 
-A Discord bot for the **horse** community, built with Python and `discord.py`. It provides counting games, XP/levels with level roles, a collaborative server tree, an economy with gambling games, bug reports, server/moderation utilities, verification hooks, and automatic GitHub commit announcements.
+A Discord bot for the **horse** community, built with Python and `discord.py`. It provides counting games, XP/levels with level roles, a collaborative server tree, an economy with gambling games, bug reports, server/moderation utilities, and verification hooks.
 
 The bot is designed for a single Discord community and contains several server-specific channel, role, and user IDs. See [IMPORTANT NOTICE](#important-notice).
 
@@ -10,7 +10,6 @@ The bot is designed for a single Discord community and contains several server-s
 - **Levels and XP** — Members earn XP by chatting, level up, compete on leaderboards, and can receive automatic level roles.
 - **Community tree** — One persistent tree per server with a Water button, contributor rankings, profiles, a global forest leaderboard, backgrounds, and XP notification preferences.
 - **Economy and games** — Cash/bank balances, work, robbery, crime, transfers, audit logging, and games including blackjack, roulette, higher/lower, chicken fight, Russian roulette, slot machine, and dice rolls.
-- **GitHub commit announcements** — `/horse-updates` posts new commits from [`VinnyPixYT/HorseBotPY`](https://github.com/VinnyPixYT/HorseBotPY) to configured channels.
 - **Reports and moderation** — Bug report cases resolved through DMs, message lookup/purging, a blacklisted-phrase filter with optional timeouts, and admin utilities.
 - **Server utilities** — `/server-info`, `/dev-info`, verification role handling on join, suggestion forwarding, and message-based voice/reply helpers.
 
@@ -35,7 +34,6 @@ All commands are slash commands unless noted otherwise.
 | `/purge-all` | Deletes all messages in the current channel. Restricted to configured staff roles. |
 | `/msg_sender message_id:<id>` | Searches accessible channels for a message ID and reports the author, content, channel, and message ID. Restricted to configured staff roles. |
 | `/admin-blacklist action:<add\|remove\|set-timeout\|list> [phrase] [duration]` | Manages server blacklisted phrases. Matching messages are deleted, with optional timeout presets (disabled, 60s, 5m, 10m, 1h, 1d, 1w). Requires the bot admin role. |
-| `/horse-updates ...` | Manages GitHub commit announcements. Requires owner, server administrator, or the bot admin role. See [GitHub update announcements](#github-update-announcements). |
 
 ### Counting — `/activity-counting`
 
@@ -147,30 +145,6 @@ Admin actions (configured bot admin role):
 | `slot-machine-symbol symbol:<symbol> [multiplier:<x>]` | Adds a symbol; use `symbol:remove all` to restore defaults. |
 | `chicken-fight-winrate limit_type:<start\|max> percentage:<0-100%>` | Sets the chicken fight win-rate range. |
 
-### GitHub update announcements — `/horse-updates`
-
-Requires owner, server administrator, or the configured bot admin role.
-
-| Action | Description |
-| --- | --- |
-| `set-channel channel:<#channel>` | Adds a channel and enables announcements. |
-| `remove-channel channel:<#channel>` | Removes a channel; disables updates when no channels remain. |
-| `list` | Shows channels, status, interval, last check/poll, and remembered commit count. |
-| `check-now` | Runs a check immediately for this server. |
-| `set-interval minutes:<5-1440>` | Sets the per-server polling interval (clamped to 5–1440 minutes). |
-| `enable` / `disable` | Enables or disables announcements. |
-
-Behavior:
-
-- The bot polls GitHub's commits API for `VinnyPixYT/HorseBotPY`, comparing commit timestamps against the server's `last_check` and skipping already-posted commit SHAs.
-- On first configuration the newest commit is used as the baseline, so old commits are not dumped into the channel.
-- Posting the same commit to multiple channels is counted once; the last 200 posted SHAs are remembered per server.
-- The background loop checks every 60 seconds and only contacts GitHub for servers whose interval has elapsed.
-- Commit embeds show the title, body, author, timestamp, link, short SHA, and repository name.
-- Settings and history are persisted in `github_updates.json`.
-
-Set `GITHUB_TOKEN` to raise GitHub API rate limits (optional).
-
 ## Message-based and server-specific behavior
 
 These handlers rely on hardcoded IDs for the production server:
@@ -205,8 +179,6 @@ These handlers rely on hardcoded IDs for the production server:
 
    ```env
    DISCORD_TOKEN=your_discord_bot_token
-   # Optional: raises GitHub API rate limits for /horse-updates
-   GITHUB_TOKEN=your_github_token
    # Optional: overrides the default verification URL
    VERIFY_URL=https://verify.vinnypix.ca
    ```
@@ -217,7 +189,7 @@ These handlers rely on hardcoded IDs for the production server:
    python bot.py
    ```
 
-On startup the bot creates `db/` and `db/mainDB.sqlite` if needed, loads JSON data files, restores persistent tree views, syncs slash commands, and starts the counting-warning and GitHub polling loops.
+On startup the bot creates `db/` and `db/mainDB.sqlite` if needed, loads JSON data files, restores persistent tree views, syncs slash commands, and starts the counting-warning replenishment loop.
 
 ## Data and persistence
 
@@ -237,7 +209,6 @@ All paths are relative to the bot's working directory. JSON data files, the SQLi
 | `game_settings.json` | Global game betting limits, decks, cooldowns, slot symbols, and chicken-fight rates. |
 | `reports.json` | Bug report cases and DM message-to-case mappings. |
 | `admin_blacklist.json` | Per-server blacklisted phrases and timeout presets. |
-| `github_updates.json` | Per-server GitHub update channels, intervals, check timestamps, and posted SHAs. |
 | `startup_msg.txt` | Optional extra text appended to the startup status message. |
 | `bot_errors.log` | Error tracebacks appended by the bot's exception handlers. |
 

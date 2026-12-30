@@ -50,9 +50,6 @@ DATA_FILE_REPORTS = "reports.json"
 DATA_FILE_GAME_SETTINGS = "game_settings.json"
 DATA_FILE_ADMIN_BLACKLIST = "admin_blacklist.json"
 DATA_FILE_COUNTING_WARNINGS = "counting_warnings.json"
-DATA_FILE_GITHUB_UPDATES = "github_updates.json"
-GITHUB_REPO = "VinnyPixYT/HorseBotPY"
-GITHUB_API_URL = "https://api.github.com/repos/" + GITHUB_REPO
 DB_FILE = 'db/mainDB.sqlite'
 EST_TZ = timezone(timedelta(hours=-4))
 
@@ -74,9 +71,6 @@ UNVERIFIED_ROLE_ID = 1574512926587617361
 VERIFIED_ROLE_ID = 1480359205188927541
 VERIFY_URL = os.getenv("VERIFY_URL", "https://verify.vinnypix.ca")
 admin_blacklist_data = {}
-github_updates_data = {}
-github_loop_started = False
-github_check_lock = asyncio.Lock()
 bot_start_time = None
 
 def validate_tree_name(name):
@@ -361,7 +355,6 @@ def load_data():
         load_game_settings()
         load_admin_blacklist()
         load_counting_warnings()
-        load_github_updates()
             
         print("Final state - Channels: {}, Games: {}".format(counting_channels, counting_games))
     except Exception as e:
@@ -396,34 +389,6 @@ def load_counting_warnings():
     except Exception as e:
         print("Error loading counting warnings data: {}".format(e))
         counting_warnings = {}
-
-def save_github_updates():
-    global github_updates_data
-    try:
-        with open(DATA_FILE_GITHUB_UPDATES, 'w') as f:
-            json.dump(github_updates_data, f, indent=2)
-    except Exception as e:
-        print("Error saving GitHub update settings: {}".format(e))
-
-def load_github_updates():
-    global github_updates_data
-    try:
-        if os.path.exists(DATA_FILE_GITHUB_UPDATES):
-            with open(DATA_FILE_GITHUB_UPDATES, 'r') as f:
-                github_updates_data = json.load(f)
-            for cfg in github_updates_data.values():
-                cfg.setdefault("channels", [])
-                cfg.setdefault("enabled", True)
-                cfg.setdefault("interval_minutes", 10)
-                cfg.setdefault("posted", [])
-                cfg["channels"] = [str(c) for c in cfg.get("channels", [])]
-            print("Loaded GitHub update settings for {} guilds".format(len(github_updates_data)))
-        else:
-            print("GitHub update settings file {} not found".format(DATA_FILE_GITHUB_UPDATES))
-            github_updates_data = {}
-    except Exception as e:
-        print("Error loading GitHub update settings: {}".format(e))
-        github_updates_data = {}
 
 def save_economy_data():
     global economy_settings, economy_balances
@@ -659,11 +624,6 @@ async def on_ready():
         warning_loop_started = True
         asyncio.create_task(daily_warning_replenish_loop())
 
-    global github_loop_started
-    if not github_loop_started:
-        github_loop_started = True
-        asyncio.create_task(github_updates_loop())
-    
     print("Re-registering persistent views...")
     for guild_id, tree in tree_data.items():
         msg_ids = tree.get("tree_view_messages", [])
@@ -947,17 +907,6 @@ async def safe_respond(interaction: discord.Interaction, *, content=None, embed=
             except Exception:
                 pass
         return False
-
-def is_bot_admin(interaction: discord.Interaction):
-    if interaction.user.id == VNYPIX_USER_ID:
-        return True
-    if interaction.guild is None:
-        return False
-    perms = getattr(interaction.user, "guild_permissions", None)
-    if perms and perms.administrator:
-        return True
-    admin_role_id = 1467889239512580261
-    return any(role.id == admin_role_id for role in getattr(interaction.user, "roles", []))
 
 @bot.tree.command(name="activity-counting", description="Manage counting activities")
 @discord.app_commands.describe(
@@ -3825,188 +3774,6 @@ async def on_message(message):
     except Exception as e:
         print(f"Error in counting game: {e}")
 
-def parse_iso_datetime(value):
-    if not value:
-        return None
-    try:
-        parsed = datetime.fromisoformat(str(value).replace("Z", "+00:00"))
-    except ValueError:
-        return None
-    if parsed.tzinfo is None:
-        parsed = parsed.replace(tzinfo=timezone.utc)
-    return parsed.astimezone(timezone.utc)
-
-def format_iso_datetime(value):
-    return value.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
-
-def commit_timestamp(commit):
-    info = commit.get("commit", {}) or {}
-    for key in ("committer", "author"):
-        parsed = parse_iso_datetime((info.get(key) or {}).get("date"))
-        if parsed is not None:
-            return parsed
-    return None
-
-def fetch_github_commits(since_iso):
-    headers = {
-        "Accept": "application/vnd.github+json",
-        "User-Agent": "HorseBotPY"
-    }
-    token = os.getenv("GITHUB_TOKEN")
-    if token:
-        headers["Authorization"] = "Bearer " + token
-    params = {"per_page": 50}
-    if since_iso:
-        params["since"] = since_iso
-    response = requests.get(GITHUB_API_URL + "/commits", headers=headers, params=params, timeout=20)
-    if response.status_code == 409:
-        return []
-    if response.status_code != 200:
-        raise RuntimeError("HTTP {} - {}".format(response.status_code, response.text[:180]))
-    data = response.json()
-    if not isinstance(data, list):
-        return []
-    data.reverse()
-    return data
-
-def build_commit_embed(commit):
-    info = commit.get("commit", {}) or {}
-    message = info.get("message") or ""
-    lines = message.splitlines()
-    title = (lines[0].strip() if lines else "") or "New commit"
-    body = "\n".join(lines[1:]).strip()
-    author_info = info.get("author") or {}
-    author_name = author_info.get("name") or (commit.get("author") or {}).get("login") or "Unknown"
-    login = (commit.get("author") or {}).get("login")
-    embed = discord.Embed(
-        title=title[:240],
-        url=commit.get("html_url"),
-        description=body[:1800] if body else None,
-        color=discord.Color(0x8B5A2B)
-    )
-    if login:
-        embed.set_author(name=author_name[:100], url="https://github.com/" + login)
-    else:
-        embed.set_author(name=author_name[:100])
-    timestamp = commit_timestamp(commit)
-    if timestamp is not None:
-        embed.timestamp = timestamp
-    embed.set_footer(text="{} • {}".format((commit.get("sha") or "")[:7], GITHUB_REPO))
-    return embed
-
-async def check_github_updates(guild_ids=None):
-    if github_check_lock.locked():
-        return {"posted": 0, "error": "A GitHub update check is already running.", "warnings": []}
-    async with github_check_lock:
-        now_dt = datetime.now(timezone.utc)
-        now_iso = format_iso_datetime(now_dt)
-        target_ids = [str(g) for g in guild_ids] if guild_ids is not None else list(github_updates_data.keys())
-        targets = []
-        baseline = False
-        for guild_id in target_ids:
-            cfg = github_updates_data.get(guild_id)
-            if not cfg or not cfg.get("enabled", True) or not cfg.get("channels"):
-                continue
-            if not cfg.get("last_check"):
-                cfg["last_check"] = now_iso
-                baseline = True
-            targets.append((guild_id, cfg))
-        if baseline:
-            save_github_updates()
-        if not targets:
-            return {"posted": 0, "error": None, "warnings": []}
-
-        last_values = [parse_iso_datetime(cfg.get("last_check")) for _, cfg in targets]
-        last_values = [value for value in last_values if value is not None]
-        if not last_values:
-            return {"posted": 0, "error": None, "warnings": []}
-        since_iso = format_iso_datetime(min(last_values))
-
-        try:
-            commits = await asyncio.to_thread(fetch_github_commits, since_iso)
-        except Exception as e:
-            for _, cfg in targets:
-                cfg["last_poll"] = now_iso
-            save_github_updates()
-            return {"posted": 0, "error": "GitHub request failed: {}".format(e), "warnings": []}
-
-        total_posted = 0
-        warnings = []
-        for guild_id, cfg in targets:
-            last_dt = parse_iso_datetime(cfg.get("last_check"))
-            already_posted = set(cfg.get("posted", []))
-            candidates = []
-            for commit in commits:
-                sha = commit.get("sha")
-                if not sha or sha in already_posted:
-                    continue
-                commit_dt = commit_timestamp(commit)
-                if last_dt is not None and commit_dt is not None and commit_dt < last_dt:
-                    continue
-                candidates.append(commit)
-
-            newest_success = None
-            for commit in candidates:
-                embed = build_commit_embed(commit)
-                sent = False
-                for channel_id in list(cfg.get("channels", [])):
-                    channel = bot.get_channel(int(channel_id))
-                    if channel is None:
-                        warnings.append("Channel {} is missing".format(channel_id))
-                        continue
-                    try:
-                        await channel.send(embed=embed)
-                        sent = True
-                    except Exception as e:
-                        warnings.append("Channel {}: {}".format(channel_id, e))
-                if sent:
-                    total_posted += 1
-                    cfg.setdefault("posted", []).append(commit.get("sha"))
-                    cfg["posted"] = cfg["posted"][-200:]
-                    newest_success = commit_timestamp(commit)
-                    await asyncio.sleep(0.3)
-                else:
-                    break
-
-            if newest_success is not None:
-                cfg["last_check"] = format_iso_datetime(newest_success)
-            elif commits:
-                newest_all = commit_timestamp(commits[-1])
-                if newest_all is not None and (last_dt is None or newest_all > last_dt):
-                    cfg["last_check"] = format_iso_datetime(newest_all)
-            cfg["last_poll"] = now_iso
-            save_github_updates()
-
-        if warnings:
-            print("GitHub updates: {}".format("; ".join(warnings[:5])))
-        return {"posted": total_posted, "error": None, "warnings": warnings[:3]}
-
-async def run_due_github_checks():
-    now_dt = datetime.now(timezone.utc)
-    due = []
-    for guild_id, cfg in list(github_updates_data.items()):
-        if not cfg.get("enabled", True) or not cfg.get("channels"):
-            continue
-        last_poll = parse_iso_datetime(cfg.get("last_poll"))
-        try:
-            interval = max(5, int(cfg.get("interval_minutes", 10)))
-        except (TypeError, ValueError):
-            interval = 10
-        if last_poll is not None and (now_dt - last_poll).total_seconds() < interval * 60:
-            continue
-        due.append(guild_id)
-    if due:
-        await check_github_updates(guild_ids=due)
-
-async def github_updates_loop():
-    await bot.wait_until_ready()
-    while True:
-        try:
-            await run_due_github_checks()
-        except Exception as e:
-            print("Error in GitHub updates loop: {}".format(e))
-        await asyncio.sleep(60)
-
 async def daily_warning_replenish_loop():
 
     while True:
@@ -4154,151 +3921,6 @@ async def cmd_admin_blacklist(interaction: discord.Interaction, action: str, phr
             await interaction.response.send_message("`{}` removed from blacklist.".format(found), ephemeral=True)
         else:
             await interaction.response.send_message("`{}` is not blacklisted.".format(phrase), ephemeral=True)
-
-@bot.tree.command(name="horse-updates", description="Manage automatic GitHub commit announcements (admin only)")
-@discord.app_commands.describe(
-    action="The action to perform",
-    channel="Channel to add or remove",
-    minutes="How often to check GitHub, in minutes (5-1440)"
-)
-@discord.app_commands.choices(action=[
-    discord.app_commands.Choice(name="set-channel", value="set-channel"),
-    discord.app_commands.Choice(name="remove-channel", value="remove-channel"),
-    discord.app_commands.Choice(name="list", value="list"),
-    discord.app_commands.Choice(name="check-now", value="check-now"),
-    discord.app_commands.Choice(name="set-interval", value="set-interval"),
-    discord.app_commands.Choice(name="enable", value="enable"),
-    discord.app_commands.Choice(name="disable", value="disable"),
-])
-async def horse_updates(interaction: discord.Interaction, action: str, channel: discord.TextChannel = None, minutes: int = None):
-    if not is_bot_admin(interaction):
-        error_embed = discord.Embed(
-            title="Access Denied",
-            description="You need administrator permissions to use this command.",
-            color=discord.Color.red()
-        )
-        await safe_respond(interaction, embed=error_embed, ephemeral=True)
-        return
-    if interaction.guild is None:
-        await safe_respond(interaction, content="Use this command in the server.", ephemeral=True)
-        return
-
-    guild_id = str(interaction.guild_id)
-    cfg = github_updates_data.get(guild_id)
-
-    if action == "set-channel":
-        if channel is None:
-            await safe_respond(interaction, content="Choose a channel to post commits in.", ephemeral=True)
-            return
-        if cfg is None:
-            cfg = {
-                "channels": [],
-                "enabled": True,
-                "interval_minutes": 10,
-                "last_check": format_iso_datetime(datetime.now(timezone.utc)),
-                "last_poll": None,
-                "posted": []
-            }
-            github_updates_data[guild_id] = cfg
-        if str(channel.id) not in cfg.get("channels", []):
-            cfg.setdefault("channels", []).append(str(channel.id))
-        cfg["enabled"] = True
-        cfg["last_poll"] = None
-        save_github_updates()
-        await safe_respond(
-            interaction,
-            content="GitHub commit announcements will be posted in {}. Checking every {} minutes.".format(
-                channel.mention, cfg.get("interval_minutes", 10)
-            ),
-            ephemeral=True
-        )
-        return
-
-    if action == "remove-channel":
-        if channel is None:
-            await safe_respond(interaction, content="Choose the channel to remove.", ephemeral=True)
-            return
-        if not cfg or str(channel.id) not in cfg.get("channels", []):
-            await safe_respond(interaction, content="That channel is not set for GitHub updates.", ephemeral=True)
-            return
-        cfg["channels"] = [c for c in cfg.get("channels", []) if c != str(channel.id)]
-        if not cfg["channels"]:
-            cfg["enabled"] = False
-        save_github_updates()
-        await safe_respond(interaction, content="Removed {} from GitHub update announcements.".format(channel.mention), ephemeral=True)
-        return
-
-    if action == "list":
-        if not cfg:
-            await safe_respond(interaction, content="GitHub updates are not configured. Use `set-channel` first.", ephemeral=True)
-            return
-        channel_mentions = ", ".join("<#{}>".format(c) for c in cfg.get("channels", [])) or "None"
-        embed = discord.Embed(title="Horse GitHub updates", color=discord.Color(0x8B5A2B))
-        embed.add_field(name="Channels", value=channel_mentions, inline=False)
-        embed.add_field(name="Status", value="Enabled" if cfg.get("enabled", True) else "Disabled", inline=True)
-        embed.add_field(name="Interval", value="{} minutes".format(cfg.get("interval_minutes", 10)), inline=True)
-        embed.add_field(name="Last check", value=cfg.get("last_check") or "Not yet", inline=False)
-        embed.add_field(name="Last poll", value=cfg.get("last_poll") or "Not yet", inline=True)
-        embed.add_field(name="Remembered commits", value=str(len(cfg.get("posted", []))), inline=True)
-        embed.set_footer(text=GITHUB_REPO)
-        await safe_respond(interaction, embed=embed, ephemeral=True)
-        return
-
-    if action == "check-now":
-        if not cfg or not cfg.get("channels"):
-            await safe_respond(interaction, content="Set a channel first with `set-channel`.", ephemeral=True)
-            return
-        await interaction.response.defer(ephemeral=True)
-        result = await check_github_updates(guild_ids=[guild_id])
-        if result.get("error"):
-            message = "Check failed: {}".format(result["error"])
-        elif result.get("posted"):
-            message = "Posted {} new commit(s).".format(result["posted"])
-        else:
-            message = "No new commits."
-        await interaction.followup.send(message, ephemeral=True)
-        return
-
-    if action == "set-interval":
-        if minutes is None:
-            await safe_respond(interaction, content="Provide the interval in minutes.", ephemeral=True)
-            return
-        minutes = max(5, min(1440, minutes))
-        if cfg is None:
-            cfg = {
-                "channels": [],
-                "enabled": False,
-                "interval_minutes": minutes,
-                "last_check": format_iso_datetime(datetime.now(timezone.utc)),
-                "last_poll": None,
-                "posted": []
-            }
-            github_updates_data[guild_id] = cfg
-        cfg["interval_minutes"] = minutes
-        save_github_updates()
-        await safe_respond(interaction, content="GitHub checks will run every {} minutes.".format(minutes), ephemeral=True)
-        return
-
-    if action == "enable":
-        if not cfg or not cfg.get("channels"):
-            await safe_respond(interaction, content="Set a channel first with `set-channel`.", ephemeral=True)
-            return
-        cfg["enabled"] = True
-        cfg["last_poll"] = None
-        save_github_updates()
-        await safe_respond(interaction, content="GitHub update announcements enabled.", ephemeral=True)
-        return
-
-    if action == "disable":
-        if not cfg:
-            await safe_respond(interaction, content="GitHub updates are not configured.", ephemeral=True)
-            return
-        cfg["enabled"] = False
-        save_github_updates()
-        await safe_respond(interaction, content="GitHub update announcements disabled.", ephemeral=True)
-        return
-
-    await safe_respond(interaction, content="Unknown action.", ephemeral=True)
 
 @bot.tree.command(name="dev-info", description="Display development information (admin only)")
 async def dev_info(interaction: discord.Interaction):
