@@ -154,7 +154,7 @@ These handlers rely on hardcoded IDs for the production server:
 - **`reply <messageID> <message>`** — Posts an embed as a reply to a message in the same channel.
 - **Voice helpers over DM** — Authorized staff can send `join`, `au-mute`, `au-talk`, or `disconnect` to control the bot's voice connection.
 - **Verification on join** — New members receive the unverified role (and lose the verified role on rejoin), a welcome message, and a verification prompt using `VERIFY_URL`.
-- **Status messages** — Startup and shutdown messages are sent to the configured status channel; startup can include optional extra text from `startup_msg.txt`.
+- **Status messages** - Startup and shutdown messages are sent to the configured status channel. The startup message reports the current server version (fetched from the latest messages in the server updates channel) and the start time in EST.
 - **Presence** — The bot displays `Playing in the server | vinnypix.ca`.
 
 ## Setup
@@ -209,7 +209,6 @@ All paths are relative to the bot's working directory. JSON data files, the SQLi
 | `game_settings.json` | Global game betting limits, decks, cooldowns, slot symbols, and chicken-fight rates. |
 | `reports.json` | Bug report cases and DM message-to-case mappings. |
 | `admin_blacklist.json` | Per-server blacklisted phrases and timeout presets. |
-| `startup_msg.txt` | Optional extra text appended to the startup status message. |
 | `bot_errors.log` | Error tracebacks appended by the bot's exception handlers. |
 
 Errors are logged to `bot_errors.log` and reported to the owner by DM (falling back to the status channel).

@@ -38,6 +38,7 @@ economy_settings = {}
 economy_balances = {}
 
 STATUS_CHANNEL_ID = 1487601977503252560
+SERVER_UPDATES_CHANNEL_ID = 1423678473150402801
 
 DATA_FILE_CHANNELS = "counting_channels.json"
 DATA_FILE_GAMES = "counting_games.json"
@@ -72,6 +73,11 @@ VERIFIED_ROLE_ID = 1480359205188927541
 VERIFY_URL = os.getenv("VERIFY_URL", "https://verify.vinnypix.ca")
 admin_blacklist_data = {}
 bot_start_time = None
+VERSION_PATTERNS = (
+    re.compile(r"\b(?:patch|version|ver|v)\b\s*[:#-]?\s*(\d+(?:\.\d+){1,2})", re.IGNORECASE),
+    re.compile(r"\b(\d+\.\d+\.\d+)\b"),
+    re.compile(r"\b(\d+\.\d+)\b"),
+)
 
 def validate_tree_name(name):
     
@@ -603,6 +609,45 @@ def get_next_case_number():
         n += 1
     return n
 
+def extract_version(text):
+    if not text:
+        return None
+    for pattern in VERSION_PATTERNS:
+        match = pattern.search(text)
+        if match:
+            return match.group(1)
+    return None
+
+def fetch_server_version():
+    token = os.getenv("DISCORD_TOKEN")
+    if not token:
+        return None
+    try:
+        response = requests.get(
+            "https://discord.com/api/v10/channels/{}/messages".format(SERVER_UPDATES_CHANNEL_ID),
+            headers={"Authorization": "Bot " + token},
+            params={"limit": 10},
+            timeout=15,
+        )
+        if response.status_code != 200:
+            print("Server version fetch failed: HTTP {}".format(response.status_code))
+            return None
+        messages = response.json()
+        if not isinstance(messages, list):
+            return None
+        ordered = sorted(
+            (message for message in messages if isinstance(message, dict)),
+            key=lambda message: int(message.get("id") or 0),
+            reverse=True,
+        )
+        for message in ordered:
+            version = extract_version(message.get("content") or "")
+            if version:
+                return version
+    except Exception as e:
+        print("Server version fetch failed: {}".format(e))
+    return None
+
 @bot.event
 async def on_ready():
     global bot_start_time
@@ -643,16 +688,11 @@ async def on_ready():
         status_channel = bot.get_channel(STATUS_CHANNEL_ID)
         print("Status channel lookup result: {}".format(status_channel))
         if status_channel:
-            startup_extra = ""
-            if os.path.exists("startup_msg.txt"):
-                try:
-                    with open("startup_msg.txt", "r") as f:
-                        startup_extra = f.read().strip()
-                except Exception:
-                    pass
-            msg = "Bot started"
-            if startup_extra:
-                msg += " " + startup_extra
+            server_version = await asyncio.to_thread(fetch_server_version)
+            started_at = datetime.now(EST_TZ).strftime("%m-%d-%y %H:%M EST")
+            msg = "Bot started | Current server version: {}, started on {}".format(
+                server_version or "unknown", started_at
+            )
             await status_channel.send(msg, silent=True)
             print("Sent startup message to channel {}".format(STATUS_CHANNEL_ID))
         else:
