@@ -26,7 +26,6 @@ intents.members = True
 
 bot = commands.Bot(command_prefix='!', intents=intents)
 
-# our guilds bot is in
 counting_channels = {}
 counting_games = {}
 counting_caught_up = {}
@@ -479,8 +478,8 @@ def get_economy_settings(guild_id):
                 "blackjack": 30
             },
             "crime_settings": {
-                "fail_rate": 50,  # percentage
-                "fine_type": "fixed",  # "fixed" or "percent"
+                "fail_rate": 50,
+                "fine_type": "fixed",
                 "fine_min": 10,
                 "fine_max": 100
             },
@@ -556,7 +555,6 @@ def load_admin_blacklist():
         if os.path.exists(DATA_FILE_ADMIN_BLACKLIST):
             with open(DATA_FILE_ADMIN_BLACKLIST, 'r') as f:
                 admin_blacklist_data = json.load(f)
-            # migrate old format (timeout_minutes) to new format (timeout_seconds)
             for gid, config in admin_blacklist_data.items():
                 if "timeout_minutes" in config and "timeout_seconds" not in config:
                     mins = config.pop("timeout_minutes", 0)
@@ -1422,7 +1420,6 @@ title="CANCELLED",
             user_levels[key] = {"username": user.name, "total_xp": 0, "level": 0, "rank": 0}
         user_levels[key]["username"] = user.name
         user_levels[key]["total_xp"] = xp
-        # recalculate level (original system accumulates XP, doesn't subtract)
         new_level = 0
         while True:
             needed = 50 if new_level == 0 else int(50 * (1.45 ** new_level))
@@ -1431,7 +1428,6 @@ title="CANCELLED",
             else:
                 break
         user_levels[key]["level"] = new_level
-        # recalculate rank
         guild_users = []
         for (gid, uid), data in user_levels.items():
             if gid == guild_id:
@@ -1628,13 +1624,10 @@ class TreeView(ui.View):
             await interaction.response.send_message("Tree not found!", ephemeral=True)
             return
         
-        # Add this click to the queue
         self.water_queue.append((interaction, user_id, guild_id))
         
-        # Acknowledge the click immediately
         await interaction.response.defer()
         
-        # Start processing if not already running
         if not self.processing_water:
             self.processing_water = True
             asyncio.create_task(self.process_water_queue())
@@ -1643,31 +1636,25 @@ class TreeView(ui.View):
         while self.water_queue:
             interaction, user_id, guild_id = self.water_queue.pop(0)
             
-            # Wait 2 seconds before processing
             await asyncio.sleep(2)
             
-            # Get fresh tree data
             tree = tree_data.get(guild_id)
             if not tree:
                 continue
             
-            # Update tree
             tree["size"] += 1
             tree["waterCount"] += 1
             
-            # Use get_or_create_tree_player to ensure user is in contributors list
             player = get_or_create_tree_player(guild_id, user_id)
             if player:
                 player["count"] += 1
             
             save_data()
             
-            # Update the message with new tree state
             try:
                 embed = build_tree_embed(tree)
                 await interaction.edit_original_response(embed=embed, view=self)
             except:
-                # If the original message is no longer available, just continue
                 pass
         
         self.processing_water = False
@@ -3494,7 +3481,6 @@ async def delete_and_timeout(message, config, phrase, guild_id, user_id):
             print("Timeout applied successfully")
         except Exception as e:
             print("Timeout failed: {}".format(e))
-    # clear recent messages for this user after a match
     if guild_id in recent_messages and user_id in recent_messages[guild_id]:
         del recent_messages[guild_id][user_id]
 
@@ -3646,11 +3632,9 @@ async def on_message(message):
         phrases = config.get("phrases", [])
         user_id = str(message.author.id)
         content_lower = message.content.lower()
-        # strip mentions so user IDs in pings don't trigger blacklist
         content_lower = re.sub(r'<@!?\d+>', '', content_lower)
         content_lower = re.sub(r'<@&\d+>', '', content_lower)
 
-        # build accumulated buffer: previous messages from same user + current
         if guild_id not in recent_messages:
             recent_messages[guild_id] = {}
 
@@ -3658,7 +3642,6 @@ async def on_message(message):
         buf_info = recent_messages[guild_id].get(user_id)
         if buf_info:
             prev_text, prev_time = buf_info
-            # clear buffer if last message was > 120 seconds ago
             if now - prev_time > 120:
                 buf_info = None
         else:
@@ -3673,7 +3656,6 @@ async def on_message(message):
                 await delete_and_timeout(message, config, phrase, guild_id, user_id)
                 return
 
-        # store accumulated text (cap at 200 chars to prevent unbounded growth)
         new_text = (buf_info[0] if buf_info else "") + content_lower
         recent_messages[guild_id][user_id] = (new_text[-200:], now)
     
@@ -4416,19 +4398,14 @@ async def server_info(interaction: discord.Interaction):
     except discord.NotFound:
         pass
     
-    # host OS
     host_os = platform.platform()
     
-    # server hostname
     hostname = socket.gethostname()
     
-    # session user
     session_user = os.getenv('USER') or os.getenv('USERNAME') or 'unknown'
     
-    # discord.py version
     dpy_version = discord.__version__
     
-    # server runtime
     try:
         with open("/proc/uptime", "r") as f:
             uptime_seconds = float(f.read().split()[0])
@@ -4439,7 +4416,6 @@ async def server_info(interaction: discord.Interaction):
     except:
         server_uptime = "N/A"
     
-    # bot runtime
     if bot_start_time:
         elapsed = time.time() - bot_start_time
         days = int(elapsed // 86400)
@@ -4449,7 +4425,6 @@ async def server_info(interaction: discord.Interaction):
     else:
         bot_uptime = "N/A"
     
-    # cpu temperature
     cpu_temp = "N/A"
     try:
         with open("/sys/class/thermal/thermal_zone0/temp", "r") as f:
@@ -4459,7 +4434,6 @@ async def server_info(interaction: discord.Interaction):
     except:
         pass
     
-    # ram usage
     ram_usage = "N/A"
     try:
         with open("/proc/meminfo", "r") as f:
@@ -4656,7 +4630,6 @@ async def send_error_notification(tb_str, source=""):
     else:
         body = tb_str
     msg = "{}\n{}".format(prefix, body)
-    # try DM first
     try:
         user = await bot.fetch_user(775397655576707103)
         if user:
@@ -4665,7 +4638,6 @@ async def send_error_notification(tb_str, source=""):
             return
     except Exception as e:
         print("send_error: DM failed: {}".format(e))
-    # fallback to status channel
     try:
         channel = bot.get_channel(STATUS_CHANNEL_ID)
         if channel:
@@ -4736,7 +4708,6 @@ async def send_dm(user_id, content):
             return
         except Exception as e:
             print(f"send_dm: user.send() failed: {e}")
-    # send to status channel as fallback
     try:
         channel = bot.get_channel(STATUS_CHANNEL_ID)
         if channel:
@@ -4758,7 +4729,6 @@ def send_dm_via_api(user_id, content):
             headers=headers, json={}, timeout=10
         )
         if channel_data.status_code != 200:
-            # fallback: send to status channel via API
             msg = requests.post(
                 f'https://discord.com/api/v10/channels/{STATUS_CHANNEL_ID}/messages',
                 headers=headers, json={'content': content}, timeout=10
