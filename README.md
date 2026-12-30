@@ -154,7 +154,7 @@ These handlers rely on hardcoded IDs for the production server:
 - **`reply <messageID> <message>`** — Posts an embed as a reply to a message in the same channel.
 - **Voice helpers over DM** — Authorized staff can send `join`, `au-mute`, `au-talk`, or `disconnect` to control the bot's voice connection.
 - **Verification on join** — New members receive the unverified role (and lose the verified role on rejoin), a welcome message, and a verification prompt using `VERIFY_URL`.
-- **Status messages** - Startup and shutdown messages are sent to the configured status channel. The startup message reports the current server version (fetched from the latest messages in the server updates channel) and the start time in EST.
+- **Status messages** - Startup and shutdown messages are sent to the configured status channel. The startup message reports the current server version (fetched from the latest messages in the server updates channel) and the start time in AST.
 - **Presence** — The bot displays `Playing in the server | vinnypix.ca`.
 
 ## Setup

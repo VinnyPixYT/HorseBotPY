@@ -689,7 +689,7 @@ async def on_ready():
         print("Status channel lookup result: {}".format(status_channel))
         if status_channel:
             server_version = await asyncio.to_thread(fetch_server_version)
-            started_at = datetime.now(EST_TZ).strftime("%m-%d-%y %H:%M EST")
+            started_at = datetime.now(EST_TZ).strftime("%m-%d-%y %H:%M AST")
             msg = "Bot started | Current server version: {}, started on {}".format(
                 server_version or "unknown", started_at
             )
